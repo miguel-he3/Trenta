@@ -1,0 +1,111 @@
+# lighting/e131_transmitter.py
+# Author: Miguel
+# Version: 1.2.0
+# Date: 2026-06-08
+# Purpose: Stateful E1.31/sACN transmitter for the Trenta distributed LED system.
+#          Wraps the sacn library's sACNsender, activates one output per universe
+#          at init, and routes each universe directly to its board's static IP via
+#          unicast. The sacn library's background thread handles keep-alives and
+#          retransmission at the standard E1.31 refresh rate.
+#
+#          Intended usage:
+#            transmitter = E131Transmitter()
+#            transmitter.set_frames({1: bytes(512), 2: bytes(512)})
+#            transmitter.blackout_all()
+#            transmitter.shutdown()
+#
+#          Non-intended usage:
+#            Do not call shutdown() and then set_frames() — the sender will be
+#            None and the call will be ignored with a warning. Do not call
+#            set_frames() with a universe not present in config.UNIVERSE_MAP;
+#            that output was never activated and will raise a KeyError.
+
+import logging
+
+import sacn
+
+import config
+
+logger = logging.getLogger(__name__)
+
+
+class E131Transmitter:
+    """Manages a long-lived sACN sender with one unicast output per universe."""
+
+    def __init__(self) -> None:
+        """
+        Initialize the sACN sender and activate outputs.
+
+        Iterates config.UNIVERSE_MAP to route each universe directly to the
+        owning board's static IP. multicast is explicitly disabled — packets
+        are sent unicast to prevent switch flooding on the demo network.
+
+        Raises:
+            Exception: If the sacn library fails to bind or start.
+        """
+        self._active_universes: list[int] = config.ALL_UNIVERSES
+        self._sender = sacn.sACNsender()
+self._sender.manual_flush = True      # hold transmission
+self._sender.start()
+
+for board, universes in config.UNIVERSE_MAP.items():
+    ip_address = config.BRAINBOARD_IPS[board]
+    for u in universes:
+        self._sender.activate_output(u)
+        self._sender[u].multicast   = False
+        self._sender[u].destination = ip_address
+
+        self._sender.manual_flush = False     # release, now all outputs are bound
+        logger.info(
+            "E131Transmitter initialized: %d universes across %d boards",
+            len(self._active_universes),
+            len(config.UNIVERSE_MAP),
+        )
+
+    def set_frames(self, frames: dict[int, bytes]) -> None:
+        """
+        Update DMX data on active universe outputs.
+
+        The sacn library's background thread transmits the updated data on its
+        next cycle. This method only writes to the data buffer; it does not
+        block for transmission confirmation.
+
+        Args:
+            frames: Mapping of universe number to 512-byte DMX payload.
+                    Universes not present in this dict are left unchanged.
+        """
+        if self._sender is None:
+            logger.warning("set_frames() called after shutdown - ignoring")
+            return
+
+        for universe, dmx_bytes in frames.items():
+            self._sender[universe].dmx_data = dmx_bytes
+
+    def blackout_all(self) -> None:
+        """
+        Send a zero-value DMX payload to all active universes.
+
+        Called on show stop and process teardown so LEDs do not freeze on
+        their last received frame after the sender stops transmitting.
+        """
+        if self._sender is None:
+            return
+
+        zero_frame = bytes(512)
+        for u in self._active_universes:
+            self._sender[u].dmx_data = zero_frame
+
+        logger.info("Blackout sent to %d universes", len(self._active_universes))
+
+    def shutdown(self) -> None:
+        """
+        Stop the sACN sender and release its socket resources.
+
+        Idempotent — safe to call multiple times. Subsequent calls after the
+        first are no-ops. Guarded with hasattr in case __init__ raised before
+        _sender was assigned.
+        """
+        if hasattr(self, "_sender") and self._sender is not None:
+            self._sender.stop()
+            self._sender = None
+            logger.info("E131Transmitter shut down")

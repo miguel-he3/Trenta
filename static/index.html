@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Trenta</title>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Bebas+Neue&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:       #0a0a0a;
+      --surface:  #111111;
+      --border:   #222222;
+      --accent:   #cd2683;   /* demo color - matches SHOW_COLOR_RGBW on the Pi */
+      --text:     #e8e8e8;
+      --muted:    #555555;
+      --off:      #1a1a1a;
+      --danger:   #ff2222;
+      --radius:   4px;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'DM Mono', monospace;
+      font-size: 13px;
+      letter-spacing: 0.02em;
+      overscroll-behavior: none;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      min-height: 100dvh;
+      padding: 24px 20px 40px;
+      gap: 28px;
+    }
+
+    header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+    }
+
+    header h1 {
+      font-family: 'Bebas Neue', sans-serif;
+      font-size: 42px;
+      letter-spacing: 0.08em;
+      color: var(--text);
+      line-height: 1;
+    }
+
+    #status-badge {
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      padding: 4px 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--muted);
+      color: var(--muted);
+      transition: all 0.2s;
+    }
+
+    #status-badge.running {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .viz {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 20px 0;
+    }
+
+    .ring {
+      height: 48px;
+      border-radius: 2px;
+      background: var(--off);
+      border: 1px solid var(--border);
+      transition: background 0.15s, box-shadow 0.15s;
+      flex: 1;
+      max-width: 26px;
+    }
+
+    .ring.active {
+      background: var(--accent);
+      box-shadow: 0 0 12px var(--accent);
+      border-color: var(--accent);
+    }
+
+    .ring-gap { width: 10px; flex-shrink: 0; }
+
+    .controls { display: flex; flex-direction: column; gap: 20px; }
+
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    button {
+      font-family: 'DM Mono', monospace;
+      font-size: 12px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      padding: 16px 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      cursor: pointer;
+      transition: all 0.15s;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    button:active { transform: scale(0.97); }
+
+    #btn-start { border-color: var(--accent); color: var(--accent); }
+    #btn-start:disabled { border-color: var(--border); color: var(--muted); opacity: 0.4; }
+    #btn-stop.active { border-color: var(--danger); color: var(--danger); }
+
+    .slider-group { display: flex; flex-direction: column; gap: 18px; }
+    .slider-row { display: flex; flex-direction: column; gap: 8px; }
+
+    .slider-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+    }
+
+    .slider-label span:first-child {
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .slider-label .val { font-size: 15px; color: var(--text); font-weight: 500; }
+
+    input[type=range] {
+      -webkit-appearance: none;
+      width: 100%;
+      height: 2px;
+      background: var(--border);
+      border-radius: 1px;
+      outline: none;
+    }
+
+    input[type=range]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--text);
+      cursor: pointer;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .toggle-label { text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); font-size: 11px; }
+
+    .toggle { position: relative; width: 44px; height: 24px; }
+    .toggle input { display: none; }
+
+    .toggle-track {
+      position: absolute;
+      inset: 0;
+      background: var(--border);
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .toggle input:checked + .toggle-track { background: var(--accent); }
+
+    .toggle-track::after {
+      content: '';
+      position: absolute;
+      top: 3px; left: 3px;
+      width: 18px; height: 18px;
+      background: var(--text);
+      border-radius: 50%;
+      transition: transform 0.2s;
+    }
+
+    .toggle input:checked + .toggle-track::after { transform: translateX(20px); }
+
+    #toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(80px);
+      background: #1a0010;
+      border: 1px solid var(--danger);
+      color: #ff6699;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      padding: 10px 18px;
+      border-radius: var(--radius);
+      transition: transform 0.25s;
+      white-space: nowrap;
+      z-index: 100;
+    }
+
+    #toast.show { transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Trenta</h1>
+    <div id="status-badge">IDLE</div>
+  </header>
+
+  <!-- Cascade visualizer: bb1 outer | bb2 inner | bb4 inner | bb5 outer -->
+  <div class="viz">
+    <div class="ring" data-board="bb1"></div>
+    <div class="ring" data-board="bb1"></div>
+    <div class="ring" data-board="bb1"></div>
+    <div class="ring" data-board="bb1"></div>
+    <div class="ring-gap"></div>
+    <div class="ring" data-board="bb2"></div>
+    <div class="ring" data-board="bb2"></div>
+    <div class="ring" data-board="bb2"></div>
+    <div class="ring-gap"></div>
+    <div class="ring" data-board="bb4"></div>
+    <div class="ring" data-board="bb4"></div>
+    <div class="ring" data-board="bb4"></div>
+    <div class="ring-gap"></div>
+    <div class="ring" data-board="bb5"></div>
+    <div class="ring" data-board="bb5"></div>
+    <div class="ring" data-board="bb5"></div>
+    <div class="ring" data-board="bb5"></div>
+  </div>
+
+  <div class="controls">
+
+    <div class="toggle-row">
+      <span class="toggle-label">Loop</span>
+      <label class="toggle">
+        <input type="checkbox" id="loop-toggle" checked />
+        <div class="toggle-track"></div>
+      </label>
+    </div>
+
+    <div class="slider-group">
+      <div class="slider-row">
+        <div class="slider-label">
+          <span>Speed</span>
+          <span class="val" id="speed-val">10000ms</span>
+        </div>
+        <input type="range" id="speed-slider" min="5000" max="15000" step="100" value="10000" />
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-label">
+          <span>Brightness</span>
+          <span class="val" id="brightness-val">200</span>
+        </div>
+        <input type="range" id="brightness-slider" min="0" max="255" step="1" value="200" />
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <button id="btn-start">Start</button>
+      <button id="btn-stop">Stop</button>
+    </div>
+
+  </div>
+
+  <div id="toast"></div>
+
+<script>
+  // Stage definition mirrors config.CASCADE_STAGES on the Pi.
+  // Drives the visualizer only; the Pi is the timing authority.
+  const STAGES = [
+    { boards: ["bb1", "bb5"] },   // outer rings, fire first
+    { boards: ["bb2", "bb4"] },   // inner rings, fire at midpoint
+  ];
+  const MIDPOINT_FRACTION = 0.5;  // matches interval_fraction of stage 1
+
+  let isRunning   = false;
+  let vizInterval = null;
+  let vizStage    = 0;
+
+  const btnStart         = document.getElementById("btn-start");
+  const btnStop          = document.getElementById("btn-stop");
+  const loopToggle       = document.getElementById("loop-toggle");
+  const speedSlider      = document.getElementById("speed-slider");
+  const brightnessSlider = document.getElementById("brightness-slider");
+  const speedVal         = document.getElementById("speed-val");
+  const brightnessVal    = document.getElementById("brightness-val");
+  const statusBadge      = document.getElementById("status-badge");
+  const toast            = document.getElementById("toast");
+
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add("show");
+    setTimeout(() => toast.classList.remove("show"), 3000);
+  }
+
+  async function api(endpoint, body) {
+    try {
+      return await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      showToast("Network error - is the Pi running?");
+      return null;
+    }
+  }
+
+  function setVizStage(stageIdx) {
+    const stage = STAGES[stageIdx];
+    document.querySelectorAll(".ring").forEach(el => {
+      el.classList.toggle("active", stage.boards.includes(el.dataset.board));
+    });
+  }
+
+  function startViz() {
+    vizStage = 0;
+    setVizStage(0);
+    const stageMs = parseInt(speedSlider.value) * MIDPOINT_FRACTION;
+    vizInterval = setInterval(() => {
+      vizStage = (vizStage + 1) % STAGES.length;
+      setVizStage(vizStage);
+    }, stageMs);
+  }
+
+  function stopViz() {
+    clearInterval(vizInterval);
+    vizInterval = null;
+    document.querySelectorAll(".ring").forEach(el => el.classList.remove("active"));
+  }
+
+  function setRunning(running) {
+    isRunning = running;
+    btnStart.disabled = running;
+    btnStop.classList.toggle("active", running);
+    statusBadge.textContent = running ? "RUNNING" : "IDLE";
+    statusBadge.classList.toggle("running", running);
+    running ? startViz() : stopViz();
+  }
+
+  speedSlider.addEventListener("input", () => {
+    speedVal.textContent = speedSlider.value + "ms";
+    if (isRunning) { clearInterval(vizInterval); startViz(); }
+  });
+
+  speedSlider.addEventListener("change", async () => {
+    if (!isRunning) return;
+    await api("/speed", { speed_ms: parseInt(speedSlider.value) });
+  });
+
+  brightnessSlider.addEventListener("input", () => {
+    brightnessVal.textContent = brightnessSlider.value;
+  });
+
+  brightnessSlider.addEventListener("change", async () => {
+    const resp = await api("/brightness", { brightness: parseInt(brightnessSlider.value) });
+    if (resp && !resp.ok) showToast("Brightness update failed");
+  });
+
+  btnStart.addEventListener("click", async () => {
+    const resp = await api("/start", {
+      speed_ms: parseInt(speedSlider.value),
+      loop:     loopToggle.checked,
+    });
+    if (!resp) return;
+    if (resp.status === 409) { showToast("Already running"); return; }
+    if (!resp.ok) { showToast("Start failed"); return; }
+    setRunning(true);
+  });
+
+  btnStop.addEventListener("click", async () => {
+    const resp = await api("/stop");
+    if (!resp) return;
+    setRunning(false);
+  });
+
+  (async () => {
+    try {
+      await fetch("/stop", {method: "POST"});
+      const resp = await fetch("/status");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      speedSlider.value         = data.speed_ms;
+      speedVal.textContent      = data.speed_ms + "ms";
+      brightnessSlider.value    = data.brightness;
+      brightnessVal.textContent = data.brightness;
+      if (data.is_running) setRunning(true);
+    } catch (_) {}
+  })();
+</script>
+</body>
+</html>
