@@ -12,11 +12,13 @@
       --bg:       #0a0a0a;
       --surface:  #111111;
       --border:   #222222;
-      --accent:   #cd2683;   /* demo color - matches SHOW_COLOR_RGBW on the Pi */
+      --accent:   #cd2683;   /* UI brand: start button, status, sliders, toggle */
+      --show:     #ff0021;   /* ring color — matches SHOW_COLOR_RGBW (255,0,33) */
+      --show-bb3: #ff00e6;   /* bb3 panel — matches universe 23 (255,0,230)     */
       --text:     #e8e8e8;
       --muted:    #555555;
       --off:      #1a1a1a;
-      --danger:   #ff2222;
+      --danger:   #ff5a3c;   /* stop button — warm, distinct from the show red  */
       --radius:   4px;
     }
 
@@ -70,28 +72,44 @@
       color: var(--accent);
     }
 
+    /* --- Cascade visualizer ------------------------------------------------
+       Rings are populated from LAYOUT in JS, so the DOM always matches the
+       cascade model below it. Each ring's brightness is driven per-frame by a
+       --lit custom property (0..1); CSS just paints it. */
     .viz {
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
+      gap: 4px;
       padding: 20px 0;
     }
 
     .ring {
+      position: relative;
       height: 48px;
       border-radius: 2px;
       background: var(--off);
       border: 1px solid var(--border);
-      transition: background 0.15s, box-shadow 0.15s;
       flex: 1;
-      max-width: 26px;
+      max-width: 22px;
+      --ring-color: var(--show);
     }
 
-    .ring.active {
-      background: var(--accent);
-      box-shadow: 0 0 12px var(--accent);
-      border-color: var(--accent);
+    .ring::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: var(--ring-color);
+      box-shadow: 0 0 12px var(--ring-color);
+      opacity: var(--lit, 0);
+      transition: opacity 0.05s linear;
+    }
+
+    /* bb3 is a flat panel, not a ring — wider, and its own color. */
+    .ring.panel {
+      max-width: 60px;
+      --ring-color: var(--show-bb3);
     }
 
     .ring-gap { width: 10px; flex-shrink: 0; }
@@ -205,7 +223,7 @@
       transform: translateX(-50%) translateY(80px);
       background: #1a0010;
       border: 1px solid var(--danger);
-      color: #ff6699;
+      color: #ff9a7a;
       font-size: 11px;
       letter-spacing: 0.08em;
       padding: 10px 18px;
@@ -216,6 +234,10 @@
     }
 
     #toast.show { transform: translateX(-50%) translateY(0); }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ring::after { transition: none; }
+    }
   </style>
 </head>
 <body>
@@ -225,26 +247,8 @@
     <div id="status-badge">IDLE</div>
   </header>
 
-  <!-- Cascade visualizer: bb1 outer | bb2 inner | bb4 inner | bb5 outer -->
-  <div class="viz">
-    <div class="ring" data-board="bb1"></div>
-    <div class="ring" data-board="bb1"></div>
-    <div class="ring" data-board="bb1"></div>
-    <div class="ring" data-board="bb1"></div>
-    <div class="ring-gap"></div>
-    <div class="ring" data-board="bb2"></div>
-    <div class="ring" data-board="bb2"></div>
-    <div class="ring" data-board="bb2"></div>
-    <div class="ring-gap"></div>
-    <div class="ring" data-board="bb4"></div>
-    <div class="ring" data-board="bb4"></div>
-    <div class="ring" data-board="bb4"></div>
-    <div class="ring-gap"></div>
-    <div class="ring" data-board="bb5"></div>
-    <div class="ring" data-board="bb5"></div>
-    <div class="ring" data-board="bb5"></div>
-    <div class="ring" data-board="bb5"></div>
-  </div>
+  <!-- Rings are injected here from LAYOUT so the picture can't drift from config. -->
+  <div class="viz"></div>
 
   <div class="controls">
 
@@ -284,17 +288,79 @@
   <div id="toast"></div>
 
 <script>
-  // Stage definition mirrors config.CASCADE_STAGES on the Pi.
-  // Drives the visualizer only; the Pi is the timing authority.
-  const STAGES = [
-    { boards: ["bb1", "bb5"] },   // outer rings, fire first
-    { boards: ["bb2", "bb4"] },   // inner rings, fire at midpoint
-  ];
-  const MIDPOINT_FRACTION = 0.5;  // matches interval_fraction of stage 1
+  // ===================================================================
+  // Cascade model — a mirror of config.py on the Pi.
+  // The Pi is the timing authority; this only drives the on-screen preview.
+  // If config.CASCADE_STAGES / UNIVERSE_MAP change, update this block to match.
+  // ===================================================================
 
-  let isRunning   = false;
-  let vizInterval = null;
-  let vizStage    = 0;
+  const RING_SPAN  = 0.75;   // ring stages occupy cycle phase 0.00 .. 0.75
+  const RING_COUNT = 11;     // 11 ring stages, evenly spaced across that span
+  const STAGE_ON   = 0.85;   // STAGE_ON_FRACTION: ring lit for 85% of its slot,
+                             // then dark for the rest (the flash-and-dark look)
+
+  // Ring stages in fire order. Each lights a pair of universes — one outer
+  // ring + one inner ring. Mirrors config.CASCADE_STAGES[0..10].
+  const RING_PAIRS = [
+    [15, 1], [16, 2], [17, 3], [18, 4], [19, 5], [20, 6], [21, 7], [22, 8],
+    [12, 9], [13, 10], [14, 11],
+  ];
+  const RING_STAGES = RING_PAIRS.map((universes, k) => ({
+    universes,
+    start: k * RING_SPAN / RING_COUNT,
+    slot:  RING_SPAN / RING_COUNT,
+    on:    STAGE_ON,
+    fade:  null,                       // flat: instant on, instant off
+  }));
+
+  // bb3 panel — glows over the final quarter with a trapezoid envelope.
+  // Mirrors config.CASCADE_STAGES[11]; hold is the remainder (0.65).
+  const PANEL_STAGE = {
+    universes: [23],
+    start: 0.75,
+    slot:  0.25,
+    fade:  { in: 0.25, out: 0.10 },
+  };
+
+  const STAGES = [...RING_STAGES, PANEL_STAGE];
+
+  // Physical left -> right layout of the rig.
+  // ASSUMPTION: symmetric, outer boards on the ends, bb3 panel in the centre.
+  // If the boards sit differently on site, reorder this array (or the universes
+  // inside a group) and nothing else needs to change.
+  const LAYOUT = [
+    { board: "bb5", universes: [15, 16, 17, 18, 19, 20, 21, 22] }, // outer
+    { board: "bb4", universes: [12, 13, 14] },                     // inner
+    { board: "bb3", universes: [23], panel: true },                // centre panel
+    { board: "bb2", universes: [9, 10, 11] },                      // inner
+    { board: "bb1", universes: [1, 2, 3, 4, 5, 6, 7, 8] },         // outer
+  ];
+
+  // ===================================================================
+  // Build the visualizer from LAYOUT.
+  // ===================================================================
+
+  const viz    = document.querySelector(".viz");
+  const ringEl = {};   // universe number -> its DOM element
+
+  LAYOUT.forEach((group, i) => {
+    if (i > 0) {
+      const gap = document.createElement("div");
+      gap.className = "ring-gap";
+      viz.appendChild(gap);
+    }
+    group.universes.forEach((u) => {
+      const el = document.createElement("div");
+      el.className = group.panel ? "ring panel" : "ring";
+      el.dataset.universe = u;
+      ringEl[u] = el;
+      viz.appendChild(el);
+    });
+  });
+
+  // ===================================================================
+  // Elements + state
+  // ===================================================================
 
   const btnStart         = document.getElementById("btn-start");
   const btnStop          = document.getElementById("btn-stop");
@@ -305,6 +371,11 @@
   const brightnessVal    = document.getElementById("brightness-val");
   const statusBadge      = document.getElementById("status-badge");
   const toast            = document.getElementById("toast");
+
+  let isRunning  = false;
+  let looping    = true;
+  let cycleStart = 0;      // performance.now() timestamp the current cycle began
+  let rafId      = null;
 
   function showToast(msg) {
     toast.textContent = msg;
@@ -320,32 +391,54 @@
         body: body ? JSON.stringify(body) : undefined,
       });
     } catch {
-      showToast("Network error - is the Pi running?");
+      showToast("Network error — is the Pi running?");
       return null;
     }
   }
 
-  function setVizStage(stageIdx) {
-    const stage = STAGES[stageIdx];
-    document.querySelectorAll(".ring").forEach(el => {
-      el.classList.toggle("active", stage.boards.includes(el.dataset.board));
-    });
+  // ===================================================================
+  // Animation — phase-based, the same idea the controller uses on the Pi.
+  // Each frame: work out where we are in the cycle (phase 0..1), then ask
+  // each stage how bright its rings should be at that phase, and paint it.
+  // ===================================================================
+
+  // Brightness of one stage at a given cycle phase, 0..1.
+  function stageBrightness(stage, phase) {
+    const local = (phase - stage.start) / stage.slot;   // position within slot
+    if (local < 0 || local >= 1) return 0;              // slot not active yet/over
+    if (stage.fade) {                                   // trapezoid (bb3 panel)
+      if (local < stage.fade.in)      return local / stage.fade.in;
+      if (local > 1 - stage.fade.out) return (1 - local) / stage.fade.out;
+      return 1;
+    }
+    return local < stage.on ? 1 : 0;                    // flat flash-and-dark
   }
 
-  function startViz() {
-    vizStage = 0;
-    setVizStage(0);
-    const stageMs = parseInt(speedSlider.value) * MIDPOINT_FRACTION;
-    vizInterval = setInterval(() => {
-      vizStage = (vizStage + 1) % STAGES.length;
-      setVizStage(vizStage);
-    }, stageMs);
+  function paint(phase) {
+    const scale = parseInt(brightnessSlider.value, 10) / 255;  // preview dims too
+    for (const u in ringEl) ringEl[u].style.setProperty("--lit", 0);
+    for (const stage of STAGES) {
+      const b = stageBrightness(stage, phase) * scale;
+      if (b > 0) {
+        for (const u of stage.universes) {
+          ringEl[u].style.setProperty("--lit", b.toFixed(3));
+        }
+      }
+    }
   }
 
-  function stopViz() {
-    clearInterval(vizInterval);
-    vizInterval = null;
-    document.querySelectorAll(".ring").forEach(el => el.classList.remove("active"));
+  function frame(now) {
+    if (!isRunning) return;
+    const cycleMs = parseInt(speedSlider.value, 10);
+    const elapsed = now - cycleStart;
+
+    if (!looping && elapsed >= cycleMs) {
+      setRunning(false);   // single shot done — the Pi stops itself too
+      return;
+    }
+
+    paint((elapsed % cycleMs) / cycleMs);
+    rafId = requestAnimationFrame(frame);
   }
 
   function setRunning(running) {
@@ -354,17 +447,30 @@
     btnStop.classList.toggle("active", running);
     statusBadge.textContent = running ? "RUNNING" : "IDLE";
     statusBadge.classList.toggle("running", running);
-    running ? startViz() : stopViz();
+
+    if (running) {
+      looping    = loopToggle.checked;
+      cycleStart = performance.now();
+      rafId = requestAnimationFrame(frame);
+    } else {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = null;
+      paint(-1);   // phase -1 lands outside every slot -> all rings dark
+    }
   }
+
+  // ===================================================================
+  // Controls
+  // ===================================================================
 
   speedSlider.addEventListener("input", () => {
     speedVal.textContent = speedSlider.value + "ms";
-    if (isRunning) { clearInterval(vizInterval); startViz(); }
+    // No viz restart needed — the animation reads the slider live each frame.
   });
 
   speedSlider.addEventListener("change", async () => {
     if (!isRunning) return;
-    await api("/speed", { speed_ms: parseInt(speedSlider.value) });
+    await api("/speed", { speed_ms: parseInt(speedSlider.value, 10) });
   });
 
   brightnessSlider.addEventListener("input", () => {
@@ -372,13 +478,13 @@
   });
 
   brightnessSlider.addEventListener("change", async () => {
-    const resp = await api("/brightness", { brightness: parseInt(brightnessSlider.value) });
+    const resp = await api("/brightness", { brightness: parseInt(brightnessSlider.value, 10) });
     if (resp && !resp.ok) showToast("Brightness update failed");
   });
 
   btnStart.addEventListener("click", async () => {
     const resp = await api("/start", {
-      speed_ms: parseInt(speedSlider.value),
+      speed_ms: parseInt(speedSlider.value, 10),
       loop:     loopToggle.checked,
     });
     if (!resp) return;
@@ -393,9 +499,11 @@
     setRunning(false);
   });
 
+  // On load: blackout the rig (safe known state), then sync the sliders to the
+  // Pi's current values so the controls match what the server actually holds.
   (async () => {
     try {
-      await fetch("/stop", {method: "POST"});
+      await api("/stop");
       const resp = await fetch("/status");
       if (!resp.ok) return;
       const data = await resp.json();
@@ -403,7 +511,6 @@
       speedVal.textContent      = data.speed_ms + "ms";
       brightnessSlider.value    = data.brightness;
       brightnessVal.textContent = data.brightness;
-      if (data.is_running) setRunning(true);
     } catch (_) {}
   })();
 </script>
